@@ -149,8 +149,16 @@ def test_windows_definition_registration_and_removal(backend, monkeypatch):
     assert root.findtext(f".//{{{NS}}}LogonType") == "InteractiveToken"
     assert root.findtext(f".//{{{NS}}}RunLevel") == "LeastPrivilege"
     assert root.findtext(f".//{{{NS}}}Interval") == "PT1M"
+    assert root.findtext(f".//{{{NS}}}Command") == str(
+        Path(backend.argv[0]).with_name("pythonw.exe")
+    )
     assert root.findtext(f".//{{{NS}}}Arguments") == subprocess.list2cmdline(backend.argv[1:])
-    saved[0] = artifact.replace("PT1M", "PT10M")
+    saved[0] = artifact.replace("<RunLevel>LeastPrivilege</RunLevel>", "")
+    assert backend.observe()["matches"]
+    saved[0] = artifact.replace("LeastPrivilege", "HighestAvailable")
+    assert not backend.observe()["owned"]
+    root.find(f".//{{{NS}}}Command").text = backend.argv[0]
+    saved[0] = ET.tostring(root, encoding="unicode")
     assert backend.observe()["owned"] and not backend.observe()["matches"]
     backend.apply(True, artifact)
     assert backend.observe()["active"] and backend.observe()["matches"]

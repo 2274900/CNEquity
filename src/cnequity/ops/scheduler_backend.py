@@ -75,6 +75,10 @@ class SchedulerBackend:
         self.control_lock = Path.home() / ".cnequity" / "scheduler.lock"
 
     @property
+    def windows_executable(self) -> str:
+        return str(Path(self.argv[0]).with_name("pythonw.exe"))
+
+    @property
     def kind(self) -> str:
         return {"darwin": "launchd", "win32": _("Windows Task Scheduler")}.get(
             self.platform, "cron" if self.platform.startswith("linux") else _("unsupported")
@@ -134,7 +138,7 @@ class SchedulerBackend:
             }.items():
                 child(settings, tag, value)
             action = child(child(task, "Actions", Context="User"), "Exec")
-            child(action, "Command", self.argv[0])
+            child(action, "Command", self.windows_executable)
             child(action, "Arguments", subprocess.list2cmdline(self.argv[1:]))
             child(action, "WorkingDirectory", self.working_directory)
             return ET.tostring(task, encoding="unicode")
@@ -194,7 +198,7 @@ class SchedulerBackend:
             }
         try:
             if self.platform == "darwin":
-                content = self.plist.read_text() if self.plist.exists() else ""
+                content = self.plist.read_text(encoding="utf-8") if self.plist.exists() else ""
                 installed = bool(content)
                 owned = (
                     installed
@@ -217,19 +221,23 @@ class SchedulerBackend:
                 content = self._windows_xml()
                 installed = bool(content)
                 root = ET.fromstring(content) if installed else None
+                command = root.findtext(f".//{{{NS}}}Command") if installed else None
                 owned = (
                     installed
-                    and root.findtext(f".//{{{NS}}}Command") == self.argv[0]
+                    and command in (self.argv[0], self.windows_executable)
                     and root.findtext(f".//{{{NS}}}Arguments")
                     == subprocess.list2cmdline(self.argv[1:])
                     and root.findtext(f".//{{{NS}}}WorkingDirectory") == self.working_directory
                     and root.findtext(f".//{{{NS}}}ExecutionTimeLimit") == "PT0S"
                     and root.findtext(f".//{{{NS}}}LogonType") == "InteractiveToken"
-                    and root.findtext(f".//{{{NS}}}RunLevel") == "LeastPrivilege"
+                    and root.findtext(f".//{{{NS}}}RunLevel", default="LeastPrivilege")
+                    == "LeastPrivilege"
                     and len(root.findall(f"{{{NS}}}Actions/{{{NS}}}Exec")) == 1
                 )
                 matches = (
-                    owned and root.findtext(f".//{{{NS}}}Repetition/{{{NS}}}Interval") == "PT1M"
+                    owned
+                    and command == self.windows_executable
+                    and root.findtext(f".//{{{NS}}}Repetition/{{{NS}}}Interval") == "PT1M"
                 )
                 active = (
                     installed
