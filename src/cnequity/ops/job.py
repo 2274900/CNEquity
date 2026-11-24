@@ -475,6 +475,10 @@ def execute(path: Path) -> None:
             result=_result(state, runs, stdout, payload),
         )
 
+    from cnequity.ops.wechat import notify_finished
+
+    notify_finished(record, state, runs)
+
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
