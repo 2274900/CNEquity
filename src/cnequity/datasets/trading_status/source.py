@@ -29,6 +29,7 @@ def fetch_trading_status(
     rate_limit: RateLimitSpec | None = None,
     allow_mock: bool = False,
     config: Config | None = None,
+    suspensions_only: bool = False,
 ) -> pl.DataFrame:
     def _mock_status() -> pl.DataFrame:
         rows = [
@@ -47,8 +48,12 @@ def fetch_trading_status(
 
     wait_spec(rate_limit)
     try:
-        df = fetch_trading_status_eastmoney(symbols, trade_date, config=config)
-        if df.height:
+        df = fetch_trading_status_eastmoney(
+            symbols, trade_date, config=config, suspensions_only=suspensions_only
+        )
+        # 人工停牌口径可能合法地只返回停牌行之外的空集——suspensions_only
+        # 时空结果不代表来源失败，直接返回。
+        if df.height or suspensions_only:
             return df
         reason = "EastMoney returned no trading status rows"
     except Exception as exc:

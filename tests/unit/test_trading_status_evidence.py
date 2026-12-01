@@ -28,6 +28,7 @@ from cnequity.domain.trading_status import (
     evidence_rank,
     evidence_rank_expr,
     evidence_rank_sql,
+    independent_suspension_keys,
 )
 from cnequity.storage.parquet import StagingWriter, compact_dataset
 
@@ -109,6 +110,7 @@ def test_the_three_implementations_agree():
         _status_row("eastmoney_cached", SAME_SESSION),
         _status_row("exchange_cached", SAME_SESSION),
         _status_row(DERIVED_BAR_GAP_SOURCE, RESTATED),
+        _status_row("derived_operator", RESTATED, is_trading=False, status="suspended"),
         _status_row("derived_delisted", None),
         _status_row("tdx_protocol", None),
     ]
@@ -126,6 +128,14 @@ def test_a_frame_without_provenance_has_no_opinion():
     """Missing inputs must fall back, not invent a precedence."""
     assert evidence_rank_expr({"symbol", "trade_date"}) is None
     assert evidence_rank_sql({"symbol", "trade_date"}) is None
+
+
+def test_operator_halt_survives_a_vendor_replay_and_counts_for_coverage():
+    halt = _status_row("derived_operator", SAME_SESSION, is_trading=False, status="suspended")
+    replay = _status_row("baostock", RESTATED)
+    canonical = dedupe_by_primary_key(_frame([halt, replay]), "trading_status")
+    assert canonical["source"].to_list() == ["derived_operator"]
+    assert independent_suspension_keys(canonical).rows() == [("600984.SH", DAY)]
 
 
 def test_a_text_fetched_at_makes_both_readers_decline():

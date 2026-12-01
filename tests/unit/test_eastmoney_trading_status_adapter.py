@@ -192,6 +192,30 @@ def test_fetch_trading_status_eastmoney_dedupes_input_symbols(monkeypatch):
     assert df.height == 1
 
 
+@pytest.mark.parametrize("suspended", [set(), {"000001.SZ"}])
+def test_suspensions_only_keeps_only_suspended_rows(monkeypatch, suspended):
+    # 人工停牌口径只保留停牌行；停牌列表为空时返回空帧而不是全量状态。
+    monkeypatch.setattr(ts, "_fetch_suspended_symbols", lambda *_: suspended)
+    df = ts.fetch_trading_status_eastmoney(
+        ["000001.SZ", "000002.SZ"], date(2026, 11, 30), client=object(), suspensions_only=True
+    )
+    expected = [("000001.SZ", False, None)] if suspended else []
+    assert df.select("symbol", "is_trading", "risk_warning").rows() == expected
+
+
+def test_fetch_trading_status_eastmoney_takes_no_extra_st_source():
+    """The AkShare ST union is gone; EastMoney's own list is the daily feed.
+
+    `ak.stock_zh_a_st_em` queried the same push2 clist board with the same
+    `fs` filter as the ST list, so unioning it added a retry, not a
+    second opinion (issue #3). Guard the signature so it does not creep back.
+    """
+    import inspect
+
+    params = inspect.signature(ts.fetch_trading_status_eastmoney).parameters
+    assert "extra_st_symbols" not in params
+
+
 def test_fetch_trading_status_eastmoney_owns_and_closes_default_client(monkeypatch):
     created: list[_FakeClient] = []
 

@@ -112,8 +112,9 @@ BSE_FIRST_SESSION = BJ.era("bse").start
 COVERAGE: dict[str, frozenset[str]] = {
     # k-data, adjust factors, valuation and historical ST (TCP API).
     "baostock": frozenset({"SH", "SZ"}),
-    # TDX minute bars and transaction records; its daily path does serve BJ.
+    # 通达信分笔及其他分钟周期。北交所已验证 1 分钟线。
     "tdx_intraday": frozenset({"SH", "SZ"}),
+    "tdx_minute_1m": frozenset(EXCHANGES),
     # SSE / SZSE official boards (listing, ST and suspension status).
     "exchange_boards": frozenset({"SH", "SZ"}),
     # The BSE quotation board: current listing, names, status and quotes.

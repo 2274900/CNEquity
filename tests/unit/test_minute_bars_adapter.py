@@ -122,12 +122,21 @@ def test_fetch_maps_market_and_category_from_symbol():
     assert client.calls[0]["symbol"] == "000001"
 
 
-def test_fetch_refuses_beijing_symbols():
-    # TDX has no BJ route and there is no intraday fallback vendor, so an empty
-    # list would read as "did not trade" rather than "cannot be served".
-    with pytest.raises(FetchError, match="Beijing"):
+def test_fetch_routes_beijing_one_minute_to_market_two():
+    # 北交所 1 分钟线已验证：路由到 market=2，而不是当作"无北交所路由"。
+    day = date(2026, 7, 31)
+    client = FakeClient([_session(day)])
+    rows = fetch_minute_bars_paginated(client, "920819.BJ", day, day)
+    assert len(rows) == 240
+    assert {row["symbol"] for row in rows} == {"920819.BJ"}
+    assert client.calls[0]["market"] == 2
+
+
+def test_fetch_refuses_beijing_at_unverified_frequency():
+    # 5m 等未验证周期仍无北交所路由：报错而不是空列表被读成"当日未成交"。
+    with pytest.raises(FetchError, match="unverified"):
         fetch_minute_bars_paginated(
-            FakeClient([]), "920819.BJ", date(2026, 7, 31), date(2026, 7, 31)
+            FakeClient([]), "920819.BJ", date(2026, 7, 31), date(2026, 7, 31), frequency="5m"
         )
 
 
@@ -367,11 +376,10 @@ def test_single_worker_keeps_the_serial_path(monkeypatch):
 
 def test_threaded_fetch_records_per_symbol_failures(monkeypatch):
     client_mod = _patch_client(monkeypatch)
-    # A BJ symbol cannot be served at all; it must come back as a failure
-    # rather than killing its lane or the batch.
+    # 不受支持的北交所 5 分钟请求只影响这一只股票。
     symbols = ["600000.SH", "920819.BJ", "600002.SH", "600003.SH"]
     df, failed = client_mod.fetch_minute_bars(
-        symbols, date(2026, 7, 31), date(2026, 7, 31), workers=2
+        symbols, date(2026, 7, 31), date(2026, 7, 31), frequency="5m", workers=2
     )
     assert failed == ["920819.BJ"]
     assert df.height == 6

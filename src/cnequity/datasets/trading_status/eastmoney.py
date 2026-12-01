@@ -101,6 +101,7 @@ def fetch_trading_status_eastmoney(
     *,
     client: EastMoneyClient | None = None,
     config=None,
+    suspensions_only: bool = False,
 ) -> pl.DataFrame:
     owns = client is None
     if client is None:
@@ -111,7 +112,8 @@ def fetch_trading_status_eastmoney(
 
         # Halting and risk warning are independent (domain/trading_status.py);
         # this source knows only halting. Delisting is added by the step from
-        # `instruments`.
+        # `instruments`. 人工停牌口径只保留停牌行（steps/reference.py 写入
+        # OPERATOR_STATUS_SOURCE 时使用），其余行交给上游状态。
         rows = [
             {
                 "symbol": sym,
@@ -121,7 +123,18 @@ def fetch_trading_status_eastmoney(
                 "risk_warning": None,
             }
             for sym in symbols
+            if not suspensions_only or sym in suspended
         ]
+        if not rows:
+            return pl.DataFrame(
+                schema={
+                    "symbol": pl.String,
+                    "trade_date": pl.Date,
+                    "is_trading": pl.Boolean,
+                    "status": pl.String,
+                    "risk_warning": pl.Boolean,
+                }
+            )
         return pl.DataFrame(rows, schema_overrides={"risk_warning": pl.Boolean}).unique(
             subset=["symbol", "trade_date"], keep="last"
         )

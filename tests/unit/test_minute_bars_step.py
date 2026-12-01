@@ -100,14 +100,35 @@ def test_scope_unknown_value(cfg):
         resolve_scope(cfg)
 
 
-def test_scope_all_drops_beijing(cfg, monkeypatch):
-    # TDX serves no BJ intraday route, so including them would make every run
-    # report hundreds of failures that can never succeed.
+def test_scope_all_includes_beijing_only_at_one_minute(cfg, monkeypatch):
     monkeypatch.setattr(
         intraday, "load_symbols", lambda _c: ["600519.SH", "920819.BJ", "000001.SZ"]
     )
     cfg.minute_bars_scope = "all"
-    assert resolve_scope(cfg) == ["600519.SH", "000001.SZ"]
+    assert resolve_scope(cfg) == ["600519.SH", "920819.BJ", "000001.SZ"]
+    assert resolve_scope(cfg, frequency="5m") == ["600519.SH", "000001.SZ"]
+
+
+def test_daily_beijing_minute_capture_uses_only_the_trade_date(cfg, monkeypatch):
+    day = date(2026, 7, 31)
+    previous = day - timedelta(days=1)
+    cfg.minute_bars_enabled = True
+    cfg.minute_bars_scope = "all"
+    monkeypatch.setattr(intraday, "incremental_window", lambda *_: previous)
+    monkeypatch.setattr(intraday, "load_symbols", lambda _: ["600519.SH", "920819.BJ"])
+    requests = []
+
+    def fetch(symbols, start, end, **kwargs):
+        requests.extend((symbol, start, end) for symbol in symbols)
+        return _fake_fetch()(symbols, start, end, **kwargs)
+
+    monkeypatch.setattr(intraday, "fetch_minute_bars", fetch)
+    capture_intraday_bars(cfg, day, "run-bj", dataset="minute_bars", frequency="1m")
+
+    assert set(requests) == {("600519.SH", previous, day), ("920819.BJ", day, day)}
+    files = StagingWriter(cfg.staging_root).list_run_files("minute_bars", "run-bj")
+    staged = pl.read_parquet(files).filter(pl.col("symbol") == "920819.BJ")
+    assert staged["trade_date"].to_list() == [day, day]
 
 
 def test_step_is_a_no_op_when_disabled(cfg):

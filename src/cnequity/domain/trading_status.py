@@ -159,6 +159,8 @@ def is_risk_warning(status: str | None, risk_warning: bool | None = None) -> boo
 DERIVED_BAR_GAP_SOURCE = "derived_bar_gap"
 #: Provenance for missing status keys filled from positive-volume daily bars.
 DERIVED_TRADED_SOURCE = "derived_traded"
+#: 用户明确采用的数据口径，区别于交易所或行情商的历史状态。
+OPERATOR_STATUS_SOURCE = "derived_operator"
 
 #: Provenance for rows carried forward from an earlier EastMoney reading. Rows
 #: written before 2026-10-28 carry this label whatever their origin.
@@ -181,7 +183,7 @@ def cached_source(origin: str | None) -> str:
 #: Rows that are not a reading of the session they are stamped on: the outage
 #: fallback's carried rows and the lake's derived rows.
 NOT_FIRST_HAND_SOURCES = CACHED_SOURCES | frozenset(
-    {DERIVED_BAR_GAP_SOURCE, DERIVED_TRADED_SOURCE, DELISTED_SOURCE}
+    {DERIVED_BAR_GAP_SOURCE, DERIVED_TRADED_SOURCE, DELISTED_SOURCE, OPERATOR_STATUS_SOURCE}
 )
 
 #: How many sessions back an outage may carry a first-hand status.
@@ -306,7 +308,10 @@ def independent_suspension_keys(status: pl.DataFrame) -> pl.DataFrame:
     keys = {"symbol": pl.Utf8, "trade_date": pl.Date}
     if status.is_empty() or not {*keys, "source", "is_trading"} <= set(status.columns):
         return pl.DataFrame(schema=keys)
-    states = pl.col("is_trading").is_not_null() & trusted_evidence_expr(status.schema)
+    # 明确采用的人工停牌口径可用于覆盖验收，来源字段保留其区别。
+    states = pl.col("is_trading").is_not_null() & (
+        trusted_evidence_expr(status.schema) | (pl.col("source") == OPERATOR_STATUS_SOURCE)
+    )
     return (
         status.filter(states)
         .group_by(*keys)
@@ -327,6 +332,8 @@ SESSION_FINAL_AT = A_SHARE_CLOSE_AT
 #: closed. Unknown sources land here too, so a newly introduced authority is
 #: never silently overwritten before someone classifies it.
 EVIDENCE_POINT_IN_TIME = 2
+#: 人工裁定应保留，避免重抓同一厂商记录后恢复为原有状态。
+EVIDENCE_OPERATOR = 3
 #: Reconstructed from other lake evidence rather than reported by a source.
 EVIDENCE_DERIVED = 1
 #: A current-state board stamped onto a session it did not observe. An
@@ -359,6 +366,8 @@ def _shanghai(value: object) -> datetime | None:
 def evidence_rank(row: Mapping[str, object]) -> int:
     """Evidence class of one status row. Higher wins a primary-key collision."""
     source = str(row.get("source") or "")
+    if source == OPERATOR_STATUS_SOURCE:
+        return EVIDENCE_OPERATOR
     if source in CACHED_SOURCES:
         return EVIDENCE_RESTATED
     if source in CURRENT_SNAPSHOT_SOURCES:
@@ -415,7 +424,9 @@ def evidence_rank_expr(schema: Iterable[str] | Mapping[str, pl.DataType]) -> pl.
     )
     snapshot = pl.col("source").is_in(list(CURRENT_SNAPSHOT_SOURCES))
     return (
-        pl.when(pl.col("source").is_in(list(CACHED_SOURCES)))
+        pl.when(pl.col("source") == OPERATOR_STATUS_SOURCE)
+        .then(EVIDENCE_OPERATOR)
+        .when(pl.col("source").is_in(list(CACHED_SOURCES)))
         .then(EVIDENCE_RESTATED)
         .when(snapshot & same_session)
         .then(EVIDENCE_POINT_IN_TIME)
@@ -455,6 +466,7 @@ def evidence_rank_sql(columns: Iterable[str] | Mapping[str, str]) -> str | None:
     final_at = SESSION_FINAL_AT.strftime("%H:%M:%S")
     return (
         "CASE "
+        f"WHEN source = '{OPERATOR_STATUS_SOURCE}' THEN {EVIDENCE_OPERATOR} "
         f"WHEN source IN ({cached}) THEN {EVIDENCE_RESTATED} "
         f"WHEN source IN ({boards}) THEN "
         f"CASE WHEN fetched_at IS NOT NULL AND CAST({local} AS DATE) = trade_date "

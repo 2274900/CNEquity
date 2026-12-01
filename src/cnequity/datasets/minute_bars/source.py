@@ -295,10 +295,13 @@ class MinuteBars:
 
         symbol, frequency = _param(request, "symbol"), self.frequency
         exch = symbol.partition(".")[2]
-        if exch in EXCHANGES and not serves("tdx_intraday", symbol):
-            # TDX has no Beijing intraday route and there is no fallback, so
-            # say so rather than return an empty answer that reads as "no trading".
-            raise FetchError(request, f"{symbol}: TDX serves no Beijing-exchange intraday bars")
+        # 北交所已验证 1 分钟线路由（market=2）；5m 等其他周期仍只覆盖沪深。
+        capability = "tdx_minute_1m" if frequency == "1m" else "tdx_intraday"
+        if exch in EXCHANGES and not serves(capability, symbol):
+            # TDX has no Beijing route on unverified intraday frequencies and
+            # there is no fallback, so say so rather than return an empty
+            # answer that reads as "no trading".
+            raise FetchError(request, f"{symbol}: TDX intraday frequency {frequency} is unverified")
 
         def fetch(offset: int) -> tuple[Request, bytes, list[dict]]:
             if self.on_page is not None:
