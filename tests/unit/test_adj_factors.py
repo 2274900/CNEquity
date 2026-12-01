@@ -619,7 +619,7 @@ def test_compute_adj_factors_uses_approved_cdr_source(adj_config, monkeypatch):
         )
 
     monkeypatch.setattr(
-        "cnequity.adapters.baostock.adj_factors.fetch_adjust_factor_events_baostock_many",
+        "cnequity.datasets.adj_factors.baostock.fetch_adjust_factor_events_baostock_many",
         fetch_events,
     )
     result = compute_adj_factors(adj_config)

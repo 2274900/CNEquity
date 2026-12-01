@@ -934,7 +934,7 @@ def _resolve_factors_via_backup(
     end = window["trade_date"].max()
     try:
         if overridden and _is_cdr(symbol):
-            from cnequity.adapters.baostock.adj_factors import (
+            from cnequity.datasets.adj_factors.baostock import (
                 fetch_adjust_factor_events_baostock_many,
             )
             from cnequity.derive.factor_arbitration import _FETCH_START
