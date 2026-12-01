@@ -295,3 +295,28 @@ def test_a_routine_instruments_run_files_new_delistings(tmp_path, monkeypatch):
         == []
     )
     assert calls == []
+
+
+def test_instruments_keeps_metadata_warnings_separate_from_roster_coverage(tmp_path, monkeypatch):
+    from cnequity.steps import reference
+
+    cfg = Config(
+        data_root=tmp_path,
+        ingest_universe="all_a_sh_sz",
+        sources={"bse": False, "eastmoney": False, "exchange": True},
+    )
+    snapshot = _live_snapshot(["600519.SH", "510300.SH"])
+    monkeypatch.setattr(reference, "fetch_instruments", lambda **_: snapshot)
+    monkeypatch.setattr(reference, "normalize_with_source", lambda frame, _: frame)
+    fund = {"check": "fund_listing_dates_unavailable"}
+    discovery = {"check": "delisted_discovery_incomplete"}
+    monkeypatch.setattr(
+        reference, "_enrich_fund_list_dates_from_exchange", lambda _cfg, df, *_: (df, [fund])
+    )
+    monkeypatch.setattr(reference, "_classify_new_delistings", lambda _: [discovery])
+    monkeypatch.setattr(reference, "write_simple", lambda *args: {})
+
+    result = reference.step_instruments(cfg, date(2026, 6, 10), "run-1", {})
+    assert cfg.ingest_listed_funds is False
+    assert result.get("coverage_status") != "partial"
+    assert result["context_updates"]["audit_findings"] == [fund, discovery]

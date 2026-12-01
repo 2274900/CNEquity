@@ -81,6 +81,7 @@ def lake(tmp_path, settle) -> Config:
         _status("000020.SZ", D1, "eastmoney"),
         _status("000020.SZ", D2, "derived_delisted", "delisted"),
         _status("000020.SZ", D3, "derived_delisted", "delisted"),
+        _status("000020.SZ", D3, "eastmoney"),
         # Its listing date is contradicted by a traded bar on D1.
         _status("000030.SZ", D1, "eastmoney"),
         # No instrument record left at all.
@@ -99,8 +100,12 @@ def test_plan_names_rows_outside_the_listed_life(lake):
     plan = repair_status_listing_window(lake)
 
     assert plan["applied"] is False
-    assert plan["rows"] == 4
-    assert plan["by_reason"] == {"before_listing": 1, "delisting_not_on_record": 3}
+    assert plan["rows"] == 5
+    assert plan["by_reason"] == {
+        "after_delisting": 1,
+        "before_listing": 1,
+        "delisting_not_on_record": 3,
+    }
     assert load("trading_status", config=lake).height == 8
 
 

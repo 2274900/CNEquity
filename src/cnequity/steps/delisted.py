@@ -28,7 +28,7 @@ import os
 import shutil
 import tempfile
 from collections import Counter
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -1168,6 +1168,7 @@ def backfill_delisted_bars(
     end = end or _reference_date(config)
     if start > end:
         raise ValueError("delisted recovery start must be on or before end")
+    rebuild_bse_delisting_events(config, start, end, apply=True, run_id=run_id)
     default_fetch = fetch is None
     default_probe = probe_last is None
     fetch = fetch or (
@@ -1522,7 +1523,83 @@ def classify_ending(bars: pl.DataFrame) -> dict:
     return out
 
 
-def write_delisting_events(config: Config, run_id: str, events: list[dict]) -> int:
+def rebuild_bse_delisting_events(
+    config: Config, start: date, end: date, *, apply: bool = False, run_id: str | None = None
+) -> dict[str, date]:
+    """用北交所正式摘牌记录和已发布的成交日线补齐退市事件。"""
+    from cnequity.file_lock import lake_mutation_lock
+    from cnequity.query.calendar import last_listed_sessions
+    from cnequity.query.parquet_scan import dataset_has_parquet, scan_parquet_root
+
+    with lake_mutation_lock(config.meta_root) if apply else nullcontext():
+        context = ReadContext.capture(config, ("instruments", "daily_bars", "delisting_events"), {})
+        instruments = load_curated_instruments(config, context)
+        bars_root = context.roots["daily_bars"]
+        if instruments is None or not dataset_has_parquet(bars_root, committed=False):
+            return {}
+        # 该来源在主表记录的是公告中的摘牌日。
+        removals = dict(
+            instruments.filter(
+                (pl.col("source") == "bse_issuer_notice")
+                & (pl.col("exchange") == "BJ")
+                & pl.col("delist_date").is_between(start, end)
+            )
+            .select("symbol", "delist_date")
+            .iter_rows()
+        )
+        terminals = {
+            symbol: day
+            for symbol, day in last_listed_sessions(config, removals).items()
+            if day >= start
+        }
+        events_root = context.roots["delisting_events"]
+        if terminals and dataset_has_parquet(events_root, committed=False):
+            existing = (
+                scan_parquet_root(events_root, symbols=sorted(terminals), committed=False)
+                .select("symbol", "last_trade_date")
+                .collect()
+            )
+            for symbol, terminal in existing.iter_rows():
+                if terminals.get(symbol) == terminal:
+                    terminals.pop(symbol)
+        if not terminals:
+            return {}
+        bars = (
+            dedupe_lazy_by_primary_key(
+                scan_parquet_root(
+                    bars_root,
+                    partition_col="trade_date",
+                    start=start,
+                    end=end,
+                    symbols=sorted(terminals),
+                    dataset="daily_bars",
+                    committed=False,
+                ),
+                "daily_bars",
+            )
+            .collect()
+            .filter(pl.col("volume") > 0)
+        )
+        events = []
+        for (symbol,), frame in bars.group_by("symbol"):
+            terminal = terminals[symbol]
+            if frame["trade_date"].max() == terminal:
+                events.append(
+                    {
+                        "symbol": symbol,
+                        "first_trade_date": frame["trade_date"].min(),
+                        "last_trade_date": terminal,
+                        **classify_ending(frame),
+                    }
+                )
+        if apply:
+            write_delisting_events(config, run_id, events, source="curated_daily_bars")
+        return {event["symbol"]: event["last_trade_date"] for event in events}
+
+
+def write_delisting_events(
+    config: Config, run_id: str, events: list[dict], *, source: str = "sina"
+) -> int:
     """Merge *events* into ``delisting_events`` and publish it (one row per symbol).
 
     A later classification of a symbol replaces the earlier one; symbols this
@@ -1544,7 +1621,7 @@ def write_delisting_events(config: Config, run_id: str, events: list[dict]) -> i
                 if k not in ("source", "data_version", "fetched_at")
             },
         ),
-        source="sina",
+        source=source,
         data_version="v1",
     )
     contract = dataset_contract("delisting_events")

@@ -97,6 +97,44 @@ def test_only_delistings_overlapping_the_window_are_fetched(tmp_path):
     assert delisted_symbols_in_window(cfg, _START) == ["600070.SH"]
 
 
+def test_bse_retirement_events_use_published_traded_bars(tmp_path, monkeypatch):
+    from cnequity.steps.delisted import rebuild_bse_delisting_events
+
+    monkeypatch.setattr(
+        "cnequity.query.calendar.list_trading_dates",
+        lambda *args, **kwargs: [date(2026, 6, 8), date(2026, 6, 9), date(2026, 6, 10)],
+    )
+    cfg = _cfg(tmp_path, {}, live=("920001.BJ", "920002.BJ"))
+    path = cfg.curated_root / "instruments" / "part-merged.parquet"
+    pl.read_parquet(path).with_columns(
+        pl.lit(date(2026, 6, 10)).alias("delist_date"),
+        pl.when(pl.col("symbol") == "920001.BJ")
+        .then(pl.lit("bse_issuer_notice"))
+        .otherwise(pl.col("source"))
+        .alias("source"),
+    ).write_parquet(path)
+    bars_dir = cfg.curated_root / "daily_bars"
+    bars_dir.mkdir(parents=True)
+    bars = _bars("920001.BJ", date(2026, 6, 8), date(2026, 6, 9))
+    placeholder = bars.tail(1).with_columns(
+        pl.lit(date(2026, 6, 10)).alias("trade_date"), pl.lit(0, dtype=pl.Int64).alias("volume")
+    )
+    with_provenance(
+        pl.concat([bars, placeholder]), source="test_seed", data_version="v1"
+    ).write_parquet(bars_dir / "part-merged.parquet")
+    assert rebuild_bse_delisting_events(cfg, _START, date(2026, 6, 11), apply=True) == {
+        "920001.BJ": date(2026, 6, 9)
+    }
+    events = pl.read_parquet(cfg.derived_root / "delisting_events" / "part-merged.parquet")
+    assert events.select("symbol", "last_trade_date", "bars", "source").row(0) == (
+        "920001.BJ",
+        date(2026, 6, 9),
+        2,
+        "curated_daily_bars",
+    )
+    assert rebuild_bse_delisting_events(cfg, _START, date(2026, 6, 11), apply=True) == {}
+
+
 def test_bars_are_staged_with_sina_provenance(tmp_path):
     cfg = _cfg(tmp_path, {"600070.SH": "2025-04-10"})
 

@@ -141,6 +141,25 @@ def test_max_partition_date_keeps_root_legacy_files_in_mixed_layout(tmp_path):
     assert max_published_date(cfg, "valuation_metrics", "trade_date") == date(2026, 7, 21)
 
 
+def test_watermark_reads_month_overlapping_legacy_day_partitions(tmp_path):
+    cfg = Config(data_root=tmp_path / "data")
+    dataset = "margin_trading"
+    legacy_day = date(2026, 11, 19)
+    latest = date(2026, 11, 26)
+    for partition, day in (("2026-11-19", legacy_day), ("2026-11", latest)):
+        path = cfg.curated_root / dataset / f"trade_date={partition}"
+        path.mkdir(parents=True)
+        pl.DataFrame({"trade_date": [day]}).write_parquet(path / "part-merged.parquet")
+    state = StateStore(cfg.meta_root)
+    state.set_date(dataset, legacy_day)
+
+    _update_watermarks(cfg, frozenset({dataset}), date(2026, 11, 27))
+
+    assert state.get_date(dataset) == latest
+    assert state.get_date(dataset, "observed_max") == latest
+    assert state.get_date(dataset, "complete_through") == latest
+
+
 def test_daily_bars_dense_prefix_starts_at_the_backfill_floor(tmp_path, monkeypatch):
     """A lone recovered 1990s delisting must not pin the live watermark."""
     from cnequity.steps.common import BACKFILL_START
