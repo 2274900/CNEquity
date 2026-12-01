@@ -54,8 +54,8 @@ def _reject(path: Path, message: str) -> None:
     )
 
 
-def _finish(path: Path, *, state: str, message: str, exit_code: int | None, result: dict) -> None:
-    update_record(
+def _finish(path: Path, *, state: str, message: str, exit_code: int | None, result: dict) -> dict:
+    return update_record(
         path,
         state=state,
         finished_at=_now(),
@@ -467,7 +467,7 @@ def execute(path: Path) -> None:
             state = forced
         # Write the ending before the locks drop. A reader that sees the lock
         # gone and the record still "running" would report the job as killed.
-        _finish(
+        record = _finish(
             path,
             state=state,
             message=message,

@@ -181,14 +181,25 @@ def test_maintain_runs_every_check_and_backs_up(maintain_env, monkeypatch):
     assert list(config.backup_root.glob("meta-*.tar.gz"))
 
 
-def test_a_stale_dataset_fails_maintenance_but_a_source_probe_does_not(maintain_env):
+def test_a_stale_dataset_fails_maintenance_but_a_source_probe_does_not(
+    maintain_env, monkeypatch, tmp_path
+):
+    from cnequity.ops.job import read_result
+
     config, _calls, failing = maintain_env
+    path = tmp_path / "job.result"
+    monkeypatch.setenv("CNE_RESULT_PATH", str(path))
     failing.add("sources probe")
     assert _maintain(config).exit_code == 0
     failing.add("status")
     result = _maintain(config)
     assert result.exit_code == 1
     assert "Freshness gate" in result.output
+    checks = {item["check"]: item["status"] for item in read_result(path)["maintenance_checks"]}
+    assert checks["Freshness gate"] == "findings"
+    assert checks["Source probes"] == "warning"
+    assert checks["Metadata backup"] == "success"
+    assert checks["Expiry preview"] == "success"
 
 
 def test_full_audit_runs_on_its_weekday(maintain_env, monkeypatch):

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -141,7 +142,7 @@ def _bump_streak(cfg, group: str, session) -> int:
     return count
 
 
-def _check_daily_groups(cfg) -> tuple[list[str], list[str]]:
+def _check_daily_groups(cfg, *, findings: list[dict] | None = None) -> tuple[list[str], list[str]]:
     """(problems, notes) from the last closed session's daily group runs."""
     from cnequity.config.failure_policy import daily_group_streak
     from cnequity.domain.market_time import last_closed_session
@@ -159,12 +160,16 @@ def _check_daily_groups(cfg) -> tuple[list[str], list[str]]:
     for group, status in sorted(failed.items()):
         if group in cfg.maintenance_gate_groups:
             problems.append(_("daily group {group} {status}").format(group=group, status=status))
+            if findings is not None:
+                findings.append({"group": group, "status": status})
             continue
         days = _bump_streak(cfg, group, session)
         label = _("daily group {group} failed {days} session(s) in a row").format(
             group=group, days=days
         )
         (problems if policy.reached(days) else notes).append(label)
+        if findings is not None:
+            findings.append({"group": group, "status": status, "sessions": days})
     return problems, notes
 
 
@@ -273,15 +278,47 @@ def maintain(config_path: str, groups: str | None, notify: bool, full_audit_only
     audit = (N_("Run audit"), ("audit",), True)
     gate_groups = groups if groups is not None else " ".join(_scheduled_groups(cfg))
     click.echo("--- " + _("Daily group runs") + " ---", err=True)
-    problems, notes = _check_daily_groups(cfg)
+    group_findings: list[dict] = []
+    problems, notes = _check_daily_groups(cfg, findings=group_findings)
+    group_status = "findings" if problems else "warning" if notes else "success"
+    checks = [{"check": "Daily group runs", "status": group_status, "groups": group_findings}]
+    target = os.environ.get("CNE_RESULT_PATH")
+    child_env = {key: value for key, value in os.environ.items() if key != "CNE_RESULT_PATH"}
+
+    def record_check(
+        label: str, passed: bool, *, gating: bool = False, exit_code: int | None = None
+    ) -> None:
+        status = "success" if passed else "findings" if gating else "warning"
+        checks.append({"check": label, "status": status, "exit_code": exit_code})
+        if not passed:
+            (problems if gating else notes).append(_(label))
+
+    def check_exit(*args: str) -> int:
+        # 维护任务记录自己的结果，子命令不能覆盖这份摘要。
+        return subprocess.run(_cne(*args, "--config", path), env=child_env, check=False).returncode
+
+    def run_check(label: str, *args: str, gating: bool = False) -> None:
+        code = check_exit(*args)
+        record_check(label, code == 0, gating=gating, exit_code=code)
+
     for line in [*problems, *notes]:
         click.echo(f"  {line}", err=True)
     # The daily run retries the last 45 days of owed keys; older ones (a key a
     # source could not answer yet, Baostock posts halts about a week late) are
     # asked here.
     for dataset in _owed_datasets(cfg):
-        argv = _cne("backfill", dataset, "--outstanding", "--config", path)
-        if _maintenance_check(_("Outstanding keys: {dataset}").format(dataset=dataset), argv):
+        code = _maintenance_check(
+            _("Outstanding keys: {dataset}").format(dataset=dataset),
+            _cne("backfill", dataset, "--outstanding", "--config", path),
+        )
+        checks.append(
+            {
+                "check": "Outstanding keys",
+                "dataset": dataset,
+                "status": "success" if code == 0 else "warning",
+            }
+        )
+        if code:
             notes.append(_("Outstanding keys: {dataset}").format(dataset=dataset))
     for label, args, gating in (audit, *_CHECKS):
         argv = list(args)
@@ -289,9 +326,26 @@ def maintain(config_path: str, groups: str | None, notify: bool, full_audit_only
             argv += ["--groups", gate_groups]
         if args[:2] == ("sources", "probe"):
             argv += ["--vantage", effective_vantage(cfg)]
-        if _maintenance_check(label, _cne(*argv, "--config", path)):
+        code = _maintenance_check(label, _cne(*argv, "--config", path))
+        checks.append(
+            {
+                "check": label,
+                "status": "success" if code == 0 else "findings" if gating else "warning",
+            }
+        )
+        if code:
             (problems if gating else notes).append(_(label))
 
+    # Writes append new keys as files of their own; fold them back in here,
+    # once, rather than rewriting a partition on every write.
+    code = _maintenance_check(
+        N_("Partition file merge"), _cne("storage", "merge-files", "--apply", "--config", path)
+    )
+    checks.append(
+        {"check": "Partition file merge", "status": "success" if code == 0 else "warning"}
+    )
+    if code:
+        notes.append(_("Partition file merge"))
     click.echo(f"--- {_('Revision sweep')} ---", err=True)
     try:
         from cnequity.storage.revisions import RevisionStore
@@ -306,9 +360,12 @@ def maintain(config_path: str, groups: str | None, notify: bool, full_audit_only
             ),
             err=True,
         )
+        for path in swept["unreceipted"]:
+            click.echo(f"  {path}", err=True)
+        record_check("Revision sweep", True)
     except Exception as exc:  # noqa: BLE001 - reported; the lake reads stay correct
         click.echo(_("Revision sweep failed: {exc}").format(exc=exc), err=True)
-        notes.append(_("Revision sweep"))
+        record_check("Revision sweep", False)
 
     # A lake that has not been upgraded onto its catalog has none to keep.
     from cnequity.storage.catalog_bridge import lake_root
@@ -320,6 +377,7 @@ def maintain(config_path: str, groups: str | None, notify: bool, full_audit_only
             _cne("storage", "catalog-retention", "--apply", "--config", path),
         ):
             notes.append(_("Lake catalog retention"))
+        record_check("Lake catalog retention", True)
 
     click.echo(f"--- {_('Metadata backup')} ---", err=True)
     try:
@@ -340,19 +398,29 @@ def maintain(config_path: str, groups: str | None, notify: bool, full_audit_only
             ),
             err=True,
         )
+        record_check("Metadata backup", True, gating=True)
     except (OSError, ValueError) as exc:
         click.echo(_("Metadata backup failed: {exc}").format(exc=exc), err=True)
-        problems.append(_("Metadata backup"))
+        record_check("Metadata backup", False, gating=True)
 
-    if cfg.raw_archive_pack_after_days and _maintenance_check(
-        N_("Raw archive packing"), _cne("storage", "raw-pack", "--apply", "--config", path)
-    ):
-        notes.append(_("Raw archive packing"))
+    if cfg.raw_archive_pack_after_days:
+        code = _maintenance_check(
+            N_("Raw archive packing"), _cne("storage", "raw-pack", "--apply", "--config", path)
+        )
+        record_check("Raw archive packing", code == 0)
+        if code:
+            notes.append(_("Raw archive packing"))
 
-    if _maintenance_check(
+    code = _maintenance_check(
         N_("Expiry preview"), _cne("run", "clean", "--dry-run", "--config", path)
-    ):
+    )
+    record_check("Expiry preview", code == 0)
+    if code:
         notes.append(_("Expiry preview"))
+    if target:
+        from cnequity.storage.atomic import write_json_atomic
+
+        write_json_atomic(Path(target), {"maintenance_checks": checks}, ensure_ascii=False)
 
     click.echo(f"--- {_('Free space')} ---", err=True)
     from cnequity.storage.free_space import free_space

@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import json
+from datetime import date
+from types import SimpleNamespace
+
+import pytest
 
 from cnequity.cli._shared import emit_json
+from cnequity.cli.run_cmds import _run_stale_only
 from cnequity.ops.job import classify, read_result
 
 
@@ -35,3 +40,33 @@ def test_an_unreadable_result_falls_back_to_the_output(tmp_path):
     broken.write_text("{not json", encoding="utf-8")
     assert read_result(broken) is None
     assert read_result(tmp_path / "missing.result") is None
+
+
+def test_stale_result_records_dataset_outcome_and_actual_trading_day(tmp_path, monkeypatch):
+    anchor = date(2026, 11, 24)
+    plan = [{"dataset": "valuation_metrics", "priority": 0}]
+    result = {
+        "run_id": "run-test",
+        "status": "failed",
+        "results": [
+            {"step": "valuation_metrics", "status": "failed", "reason_code": "source_transient"},
+        ],
+    }
+    path = tmp_path / "job.result"
+    monkeypatch.setenv("CNE_RESULT_PATH", str(path))
+    monkeypatch.setattr("cnequity.cli.run_cmds.last_trading_day", lambda *a, **kw: anchor)
+    monkeypatch.setattr(
+        "cnequity.cli.run_cmds.stale_catchup_plan",
+        lambda *a, **kw: {"daily": plan, "derived": [], "events": []},
+    )
+    monkeypatch.setattr("cnequity.cli.run_cmds.attach_revision_retention", lambda *a: None)
+    engine = SimpleNamespace(run_job=lambda *a, **kw: result)
+
+    with pytest.raises(SystemExit) as exit_info:
+        _run_stale_only(SimpleNamespace(), engine, date(2026, 11, 25), backfill=False)
+
+    assert exit_info.value.code == 1
+    payload = read_result(path)
+    assert payload["stale_plan"] == plan
+    assert payload["run_id"] == "run-test"
+    assert payload["status"] == "failed"
