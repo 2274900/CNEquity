@@ -377,9 +377,65 @@ _check_schedules()
 # trades. Do not repopulate this with make-up weekends.
 EXTRA_TRADING_DATES: frozenset[str] = frozenset()
 
+# 1990-12-01 由深交所开市史料确认。其余日期有东方财富和通达信同日行情，
+# 或有多只深市证券同日的正成交记录。深交所于 1992-01-01 改为一周五天交易。
+# 这些日期早于 FIRST_SESSION（上交所首日），判断开市时先于该门槛生效。
+# https://www.szse.cn/aboutus/sse/events/t20070328_497826.html
+HISTORICAL_TRADING_DATES = frozenset(
+    {
+        "1990-12-01",
+        "1991-01-19",
+        "1991-02-02",
+        "1991-02-09",
+        "1991-02-23",
+        "1991-03-16",
+        "1991-03-23",
+        "1991-03-30",
+        "1991-05-11",
+        "1991-05-18",
+        "1991-05-25",
+        "1991-06-08",
+        "1991-06-15",
+        "1991-06-29",
+        "1991-07-06",
+        "1991-07-13",
+        "1991-07-20",
+        "1991-07-27",
+        "1991-08-03",
+        "1991-08-17",
+        "1991-08-24",
+        "1991-08-31",
+        "1991-09-07",
+        "1991-09-14",
+        "1991-09-21",
+        "1991-09-28",
+        "1991-09-29",
+        "1991-10-05",
+        "1991-10-12",
+        "1991-10-19",
+        "1991-10-26",
+        "1991-11-02",
+        "1991-11-09",
+        "1991-11-16",
+        "1991-11-17",
+        "1991-11-23",
+        "1991-11-30",
+        "1991-12-07",
+        "1991-12-14",
+        "1991-12-21",
+        "1991-12-28",
+        "1992-02-01",
+        "1992-02-02",
+        "1992-05-03",
+        "1992-10-04",
+        "1993-01-03",
+    }
+)
+
 #: The first session of the SSE, and of this lake's index history. No day before
 #: it is a session: the calendar used to call every earlier weekday one, so a
-#: plan from 1990-01-01 owed 252 sessions before the market existed.
+#: plan from 1990-01-01 owed 252 sessions before the market existed. Verified
+#: SZSE sessions in :data:`HISTORICAL_TRADING_DATES` predate it and are exempt.
 FIRST_SESSION = date(1990, 12, 19)
 
 
@@ -387,15 +443,16 @@ def exchange_may_open(day: date) -> bool:
     """Whether SSE/SZSE can hold a session on *day*: a weekday not on the closure list,
     on or after :data:`FIRST_SESSION`.
 
-    A listed make-up session counts too, though there are none (see above).
-    This is the calendar-free rule; a stored ``trading_calendar`` row is a
-    session when it also says ``is_trading`` (:func:`session_expr`).
+    Verified historical SZSE sessions (:data:`HISTORICAL_TRADING_DATES`) and a
+    listed extra session count too. This is the calendar-free rule; a stored
+    ``trading_calendar`` row is a session when it also says ``is_trading``
+    (:func:`session_expr`).
     """
+    iso = day.isoformat()
+    if iso in HISTORICAL_TRADING_DATES or iso in EXTRA_TRADING_DATES:
+        return True
     if day < FIRST_SESSION:
         return False
-    iso = day.isoformat()
-    if iso in EXTRA_TRADING_DATES:
-        return True
     return day.weekday() < 5 and iso not in CLOSED_DATES
 
 
@@ -403,10 +460,11 @@ def exchange_may_open_expr(column: str = "trade_date") -> pl.Expr:
     """:func:`exchange_may_open` over a date column."""
     iso = pl.col(column).dt.strftime("%Y-%m-%d")
     weekday = (pl.col(column).dt.weekday() <= 5) & ~iso.is_in(sorted(CLOSED_DATES))
+    extra = HISTORICAL_TRADING_DATES | EXTRA_TRADING_DATES
     opened = pl.col(column) >= pl.lit(FIRST_SESSION)
-    if not EXTRA_TRADING_DATES:
+    if not extra:
         return weekday & opened
-    return (iso.is_in(sorted(EXTRA_TRADING_DATES)) | weekday) & opened
+    return iso.is_in(sorted(extra)) | (weekday & opened)
 
 
 def session_expr(column: str = "trade_date") -> pl.Expr:

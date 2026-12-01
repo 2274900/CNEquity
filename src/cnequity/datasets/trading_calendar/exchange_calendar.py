@@ -14,6 +14,7 @@ from cnequity.domain.holidays_cn import (
     CLOSED_DATES,
     HOLIDAY_TABLE_END,
     HOLIDAY_TABLE_START,
+    HISTORICAL_TRADING_DATES,
     exchange_may_open,
     exchange_may_open_expr,
 )
@@ -158,9 +159,7 @@ def _bar_dates(curated_root: Path, dataset: str) -> set[date]:
             names = scan.collect_schema().names()
             if "trade_date" not in names:
                 continue
-            # SSE/SZSE sessions are Monday-Friday.  Historical source rows
-            # must never turn a weekend into a market session while deriving
-            # the pre-seed calendar.
+            # 周末只接受已核对的历史交易日。
             scan = scan.filter(exchange_may_open_expr())
             if dataset == "daily_bars" and "volume" in names:
                 scan = scan.filter(pl.col("volume") > 0)
@@ -253,7 +252,10 @@ def build_trading_calendar(
     rows: list[dict] = []
     d = start
     while d <= end:
-        if d in sessions:
+        # 经核实的历史 SZSE 会话最先判定，即使 seed 或节假日表把该日标为休市。
+        if d.isoformat() in HISTORICAL_TRADING_DATES:
+            is_trading = True
+        elif d in sessions:
             is_trading = bool(sessions[d])
         elif d.isoformat() in CLOSED_DATES:
             is_trading = False

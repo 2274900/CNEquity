@@ -18,7 +18,9 @@ from cnequity.domain.holidays_cn import (
     HOLIDAY_TABLE_START,
     HolidaySchedule,
     exchange_may_open,
+    session_expr,
 )
+from cnequity.domain.schemas import sanitize_dataset_rows
 
 
 def test_cny_holiday_not_trading():
@@ -37,6 +39,34 @@ def test_regular_weekday_is_trading():
 def test_weekend_not_trading():
     cal = build_trading_calendar(date(2024, 6, 22), date(2024, 6, 23))
     assert cal.filter(pl.col("is_trading")).height == 0
+
+
+def test_verified_historical_weekend_sessions():
+    for day in (date(1990, 12, 1), date(1991, 1, 19), date(1992, 2, 2)):
+        cal = build_trading_calendar(day, day)
+        assert cal.filter(session_expr())["trade_date"].to_list() == [day]
+    closed = date(1991, 1, 20)
+    assert build_trading_calendar(closed, closed).filter(session_expr()).is_empty()
+
+
+def test_verified_historical_session_overrides_a_seed_marked_closed(tmp_path):
+    day = date(1991, 1, 19)
+    seed = tmp_path / "calendar.csv"
+    seed.write_text("trade_date,is_trading\n1991-01-19,false\n", encoding="utf-8")
+    assert build_trading_calendar(day, day, seed_path=seed).filter(session_expr())[
+        "trade_date"
+    ].to_list() == [day]
+
+
+def test_persistence_keeps_only_verified_historical_weekend_sessions():
+    opened, closed = date(1991, 1, 19), date(1991, 1, 20)
+    rows = pl.DataFrame({"trade_date": [opened, closed], "is_trading": [True, True]})
+    for dataset in ("daily_bars", "index_bars"):
+        assert sanitize_dataset_rows(rows, dataset)["trade_date"].to_list() == [opened]
+    assert sanitize_dataset_rows(rows, "trading_calendar")["is_trading"].to_list() == [
+        True,
+        False,
+    ]
 
 
 def test_no_weekend_makeup_sessions():
