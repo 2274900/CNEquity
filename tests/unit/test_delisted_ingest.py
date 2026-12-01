@@ -11,6 +11,7 @@ from tests.catalog_seed import commit_tree, publish_folders
 
 from cnequity.config import Config
 from cnequity.domain.schemas import DAILY_BARS_SCHEMA, with_provenance
+from cnequity.query import load
 from cnequity.orchestrator.engine import JobEngine
 from cnequity.run_scope import set_backfill
 from cnequity.steps.delisted import (
@@ -98,6 +99,8 @@ def test_only_delistings_overlapping_the_window_are_fetched(tmp_path):
 
 
 def test_bse_retirement_events_use_published_traded_bars(tmp_path, monkeypatch):
+    from tests.catalog_seed import publish_folders
+
     from cnequity.steps.delisted import rebuild_bse_delisting_events
 
     monkeypatch.setattr(
@@ -113,6 +116,8 @@ def test_bse_retirement_events_use_published_traded_bars(tmp_path, monkeypatch):
         .otherwise(pl.col("source"))
         .alias("source"),
     ).write_parquet(path)
+    # 湖只读目录：手写的数据要发布成修订才对 rebuild 可见。
+    publish_folders(cfg, "instruments")
     bars_dir = cfg.curated_root / "daily_bars"
     bars_dir.mkdir(parents=True)
     bars = _bars("920001.BJ", date(2026, 6, 8), date(2026, 6, 9))
@@ -122,10 +127,11 @@ def test_bse_retirement_events_use_published_traded_bars(tmp_path, monkeypatch):
     with_provenance(
         pl.concat([bars, placeholder]), source="test_seed", data_version="v1"
     ).write_parquet(bars_dir / "part-merged.parquet")
+    publish_folders(cfg, "daily_bars")
     assert rebuild_bse_delisting_events(cfg, _START, date(2026, 6, 11), apply=True) == {
         "920001.BJ": date(2026, 6, 9)
     }
-    events = pl.read_parquet(cfg.derived_root / "delisting_events" / "part-merged.parquet")
+    events = load("delisting_events", config=cfg)
     assert events.select("symbol", "last_trade_date", "bars", "source").row(0) == (
         "920001.BJ",
         date(2026, 6, 9),

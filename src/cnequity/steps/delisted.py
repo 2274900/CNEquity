@@ -1593,7 +1593,13 @@ def rebuild_bse_delisting_events(
                     }
                 )
         if apply:
-            write_delisting_events(config, run_id, events, source="curated_daily_bars")
+            # 独立调用（如 CLI 手动重建）没有 run 概念，合成一个发布标识。
+            write_delisting_events(
+                config,
+                run_id or f"rebuild-bse-{date.today().isoformat()}",
+                events,
+                source="curated_daily_bars",
+            )
         return {event["symbol"]: event["last_trade_date"] for event in events}
 
 

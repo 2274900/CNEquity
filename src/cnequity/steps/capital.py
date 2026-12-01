@@ -742,21 +742,6 @@ def step_margin_trading(config: Config, trade_date: date, run_id: str, context: 
         return _backfill_margin_trading(config, trade_date, run_id)
 
     source = _margin_source(config)
-    target = trade_date
-    if source == "exchange":
-        from cnequity.storage.state import StateStore
-
-        # 深交所通常在下一交易日披露，按交易日历补齐上一个交易日。
-        target = last_session_on_or_before(config, trade_date - timedelta(days=1))
-        state = StateStore(config.meta_root)
-        watermark = state.get_date("margin_trading")
-        if (
-            watermark is not None
-            and watermark >= target
-            and not any(day <= target for day in state.get_missing_dates("margin_trading"))
-        ):
-            return {"rows_read": 0, "rows_written": 0}
-
     scope = f"daily:{trade_date.isoformat()}"
     archive = archive_for(config, run_id, scope) if source == "eastmoney" else None
     fetch = _margin_fetcher(source, archive)
@@ -764,17 +749,13 @@ def step_margin_trading(config: Config, trade_date: date, run_id: str, context: 
 
     def _fetch(day: date, *, config: Config) -> pl.DataFrame:
         frame = fetch(day, config=config)
-        if frame.is_empty():
-            message = f"margin_trading: no rows returned for {day.isoformat()}"
-            if day < shanghai_now().date() - timedelta(days=grace):
-                raise SourceUnavailableError(message)
-            if source == "exchange":
-                record_source_gap("margin_trading", message, dates=[day])
+        if frame.is_empty() and day < shanghai_now().date() - timedelta(days=grace):
+            raise SourceUnavailableError(f"margin_trading: no rows returned for {day.isoformat()}")
         return _validate_margin_snapshot(frame, day)
 
     return run_incremental_fetched(
         config,
-        target,
+        trade_date,
         run_id,
         "margin_trading",
         lambda d: _fetch(d, config=config),

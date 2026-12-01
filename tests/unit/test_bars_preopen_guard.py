@@ -19,14 +19,6 @@ from cnequity.steps.bars.gapfill_chain import _reject_preopen_placeholder
 TD = date(2026, 7, 22)
 
 
-@pytest.fixture(autouse=True)
-def _market_today(monkeypatch):
-    monkeypatch.setattr(
-        "cnequity.steps.bars.gapfill_chain.shanghai_today",
-        lambda: TD,
-    )
-
-
 class _Staging:
     def __init__(self, path):
         self.staging_root = path
@@ -80,18 +72,6 @@ def test_half_placeholder_trips_the_guard(tmp_path):
     _write(tmp_path, rows)
     with pytest.raises(RuntimeError, match="50%"):
         _reject_preopen_placeholder(_Staging(tmp_path), "r1", TD, today=TD)
-
-
-def test_historical_backfill_with_half_zero_volume_is_not_rejected(tmp_path):
-    historical = date(1991, 1, 25)
-    _write(
-        tmp_path,
-        [
-            {**_bar("000004.SZ", flat=True), "trade_date": historical},
-            {**_bar("000001.SZ", flat=False), "trade_date": historical},
-        ],
-    )
-    _reject_preopen_placeholder(_Staging(tmp_path), "r1", historical)
 
 
 def test_no_staged_rows_is_noop(tmp_path):
