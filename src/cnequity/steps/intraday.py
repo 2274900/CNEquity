@@ -16,6 +16,7 @@ import polars as pl
 from cnequity.config import Config
 from cnequity.datasets.minute_bars.source import fetch_minute_bars, pages_for_window
 from cnequity.domain.datasets import get_dataset, intraday_datasets
+from cnequity.domain.market_profile import exchange_of
 from cnequity.domain.schemas import normalize_with_source
 from cnequity.orchestrator.outcomes import SourcePayloadError, SourceUnavailableError
 from cnequity.orchestrator.registry import register_step
@@ -199,9 +200,24 @@ def capture_intraday_bars(
     start, end = _window(config, dataset, trade_date)
     if start > end:
         return {"rows_read": 0, "rows_written": 0, "note": f"empty window {start}..{end}"}
-    symbols = resolve_scope(config)
+    backfill = backfill_of(config).active
+    scope = resolve_scope(config, frequency=frequency)
+    windows = [(start, scope)]
+    if not backfill and start < end:
+        # 北交所日更只采目标日，沪深保留现有增量窗口。
+        beijing = [symbol for symbol in scope if exchange_of(symbol) == "BJ"]
+        if beijing:
+            windows = [
+                (start, [symbol for symbol in scope if exchange_of(symbol) != "BJ"]),
+                (end, beijing),
+            ]
     if (config.minute_bars_scope or "").strip() == "all":
-        symbols = _filter_all_scope_to_listed_symbols(config, symbols, start, end)
+        windows = [
+            (since, _filter_all_scope_to_listed_symbols(config, items, since, end))
+            for since, items in windows
+            if items
+        ]
+    symbols = [symbol for _, items in windows for symbol in items]
     if not symbols:
         return {
             "rows_read": 0,
@@ -243,18 +259,24 @@ def capture_intraday_bars(
     failed: list[str] = []
     with_rows: set[str] = set()
 
-    for index in range(0, len(symbols), _BATCH_SYMBOLS):
-        chunk = symbols[index : index + _BATCH_SYMBOLS]
+    batches = (
+        (since, items[index : index + _BATCH_SYMBOLS])
+        for since, items in windows
+        for index in range(0, len(items), _BATCH_SYMBOLS)
+    )
+    processed = 0
+    for batch, (since, chunk) in enumerate(batches):
+        processed += len(chunk)
         try:
             df, chunk_failed = fetch_minute_bars(
                 chunk,
-                start,
+                since,
                 end,
                 frequency=frequency,
                 rate_limit=rate_limit,
-                backfill=backfill_of(config).active,
+                backfill=backfill,
                 config=config,
-                max_pages=max_pages,
+                max_pages=pages_for_window(frequency, 1) if since != start else max_pages,
                 require_complete=True,
                 workers=config.minute_bars_fetch_workers,
             )
@@ -278,15 +300,15 @@ def capture_intraday_bars(
         failed.extend(chunk_failed)
         if df.is_empty():
             continue
-        df = _validate_minute_batch(df, chunk, start, end, frequency)
+        df = _validate_minute_batch(df, chunk, since, end, frequency)
         with_rows.update(df["symbol"].unique().to_list())
         df = normalize_with_source(df, "tdx_protocol", dataset=dataset)
-        writer.write_batch(dataset, run_id, f"intraday-{index // _BATCH_SYMBOLS:04d}", df)
+        writer.write_batch(dataset, run_id, f"intraday-{batch:04d}", df)
         written += df.height
         logger.info(
             "%s: %d/%d symbols, %d rows staged",
             dataset,
-            min(index + _BATCH_SYMBOLS, len(symbols)),
+            processed,
             len(symbols),
             written,
         )
@@ -392,7 +414,7 @@ def _approx_trading_days(config: Config, start: date, end: date) -> int:
     return max(1, len(list_trading_dates(config, start, end)))
 
 
-def resolve_scope(config: Config) -> list[str]:
+def resolve_scope(config: Config, *, frequency: str = "1m") -> list[str]:
     from cnequity.query.intraday_scope import resolve_scope as read_scope
 
-    return read_scope(config, all_symbols=lambda: load_symbols(config))
+    return read_scope(config, all_symbols=lambda: load_symbols(config), frequency=frequency)

@@ -2066,30 +2066,18 @@ def sanitize_dataset_rows(df: pl.DataFrame, dataset: str) -> pl.DataFrame:
         and "trade_date" in df.columns
         and df.schema["trade_date"] == pl.Date
     ):
-        from cnequity.domain.holidays_cn import CLOSED_DATES
+        from cnequity.domain.holidays_cn import exchange_may_open_expr
 
-        # SSE/SZSE sessions are Monday-Friday. Historical source payloads also
-        # contain a small set of known holiday rows; retaining them contaminates
-        # the derived calendar and creates false coverage gaps.
-        return df.filter(
-            (pl.col("trade_date").dt.weekday() <= 5)
-            & ~pl.col("trade_date").dt.strftime("%Y-%m-%d").is_in(CLOSED_DATES)
-        )
+        return df.filter(exchange_may_open_expr())
     if (
         dataset == "trading_calendar"
         and "trade_date" in df.columns
         and "is_trading" in df.columns
         and df.schema["trade_date"] == pl.Date
     ):
-        from cnequity.domain.holidays_cn import CLOSED_DATES
+        from cnequity.domain.holidays_cn import session_expr
 
-        return df.with_columns(
-            (
-                pl.col("is_trading")
-                & (pl.col("trade_date").dt.weekday() <= 5)
-                & ~pl.col("trade_date").dt.strftime("%Y-%m-%d").is_in(CLOSED_DATES)
-            ).alias("is_trading")
-        )
+        return df.with_columns(session_expr().alias("is_trading"))
     return df
 
 

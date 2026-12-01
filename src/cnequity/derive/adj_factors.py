@@ -318,7 +318,12 @@ def _bars_missing_factor_partition(config: Config, watermark: date) -> pl.DataFr
     if bars.is_empty():
         return bars
 
-    cdr_symbols = [symbol for symbol in bars["symbol"].unique().to_list() if _is_cdr(symbol)]
+    approved = _overridden_symbols(config)
+    cdr_symbols = [
+        symbol
+        for symbol in bars["symbol"].unique().to_list()
+        if _is_cdr(symbol) and symbol not in approved
+    ]
     if cdr_symbols:
         bars = bars.filter(~pl.col("symbol").is_in(cdr_symbols))
         if bars.is_empty():
@@ -560,9 +565,12 @@ def _uncovered_symbols(config: Config) -> set[str]:
     uncovered = pl.concat([uncovered.select("symbol"), internal]).unique()
     # Stocks and ETFs/LOFs. Sina serves fund factors in its ``s`` field (the
     # adapter converts them), so ETF hfq series are real and must be self-healed
-    # like stocks. CDRs go for the same reason as before: the task loop already
-    # drops them, so they can never be covered.
-    candidates = {s for s in uncovered["symbol"].to_list() if not _is_cdr(s)}
+    # like stocks.
+    # CDR 仅在有已核准的备用来源时参与缺口修复。
+    approved_cdrs = {s for s in _overridden_symbols(config) if _is_cdr(s)}
+    candidates = {
+        s for s in uncovered["symbol"].to_list() if not _is_cdr(s) or s in approved_cdrs
+    }
     inst_root = config.curated_root / "instruments"
     if dataset_has_parquet(inst_root):
         instruments = dedupe_lazy_by_primary_key(
@@ -578,7 +586,7 @@ def _uncovered_symbols(config: Config) -> set[str]:
             # current catalog contains no priced assets (for example an ETF-only
             # fixture or a fully filtered research scope). Falling back to
             # every uncovered symbol would schedule non-priced factor fetches.
-            candidates &= priced
+            candidates &= priced | approved_cdrs
     return candidates
 
 
@@ -706,6 +714,8 @@ def _resolve_factors(
         if backup is not None:
             _save_cache(config, symbol, f"{adjust_type}_{BACKUP_SOURCE}", backup)
             return backup, BACKUP_SOURCE
+        if _is_cdr(symbol):
+            raise AdjFactorsSourceUnavailableError(f"No approved CDR factors for {symbol}")
         if cached is not None and not cached.is_empty():
             return cached, BACKUP_SOURCE
         logger.warning("adj_factors: %s is switched to baostock but it did not answer", symbol)
@@ -923,7 +933,21 @@ def _resolve_factors_via_backup(
     start = window["trade_date"].min()
     end = window["trade_date"].max()
     try:
-        factors = fetch_adj_factor_series_baostock(symbol, start, end, config=config)
+        if overridden and _is_cdr(symbol):
+            from cnequity.adapters.baostock.adj_factors import (
+                fetch_adjust_factor_events_baostock_many,
+            )
+            from cnequity.derive.factor_arbitration import _FETCH_START
+
+            # 保留 BaoStock 原生后复权尺度，与已发布的 CDR 因子一致。
+            events, failed = fetch_adjust_factor_events_baostock_many(
+                [symbol], _FETCH_START, end, config=config
+            )
+            if failed or events.is_empty():
+                return None
+            factors = events.select("trade_date", "factor")
+        else:
+            factors = fetch_adj_factor_series_baostock(symbol, start, end, config=config)
     except BaostockAdjFactorUnavailableError as exc:
         logger.warning("adj_factors backup unavailable for %s: %s", symbol, exc)
         return None
@@ -2164,9 +2188,10 @@ def compute_adj_factors(
 
     tasks: list[tuple[str, str, pl.DataFrame, bool]] = []
     skipped_cdr: list[str] = []
+    approved = _overridden_symbols(config)
     for group in bars.partition_by("symbol"):
         sym = group["symbol"][0]
-        if _is_cdr(sym):
+        if _is_cdr(sym) and sym not in approved:
             skipped_cdr.append(sym)
             continue
         sym_bars = group.select("trade_date").sort("trade_date")

@@ -238,3 +238,36 @@ def test_every_evidence_rule_has_both_forms(dataset):
     rule = EVIDENCE_RULES[dataset]
     schema = pl.Schema(DATASET_SCHEMAS[dataset])
     assert (rule.polars(schema) is None) == (rule.sql(schema.names()) is None)
+
+
+def test_streaming_corporate_actions_preserves_sparse_payment_evidence(tmp_path):
+    from polars.testing import assert_frame_equal
+
+    from cnequity.domain.canonical import dedupe_lazy_by_primary_key
+
+    paths = []
+    for index, size in enumerate((343, 534, 545, 524, 561, 869)):
+        day = date(1995 + index, 6, 15)
+        frame = pl.DataFrame({"symbol": [f"{600000 + n:06}.SH" for n in range(size)]})
+        has_payment = (pl.col("symbol") == "600000.SH") & pl.lit(index == 0)
+        frame = frame.with_columns(
+            pl.lit(day).alias("ex_date"),
+            pl.lit("cash_dividend").alias("action_type"),
+            pl.lit(0.3).alias("cash_dividend"),
+            pl.lit(0.0).alias("bonus_ratio"),
+            pl.lit(0.0).alias("transfer_ratio"),
+            pl.when(has_payment).then(day).alias("payment_date"),
+            pl.when(has_payment).then(pl.lit("baostock:dividPayDate")).alias("payment_source"),
+            pl.lit("tdx_protocol").alias("source"),
+            pl.lit("v1").alias("data_version"),
+            pl.lit(T1).alias("fetched_at"),
+        )
+        path = tmp_path / f"part-{index}.parquet"
+        frame.write_parquet(path)
+        paths.append(path)
+
+    scan = pl.scan_parquet(paths)
+    expected = dedupe_by_primary_key(scan.collect(engine="in-memory"), "corporate_actions")
+    actual = dedupe_lazy_by_primary_key(scan, "corporate_actions").collect(engine="streaming")
+    assert_frame_equal(actual, expected)
+    assert actual["payment_date"].drop_nulls().to_list() == [date(1995, 6, 15)]

@@ -38,7 +38,7 @@ def _index_members(config: Config, index_symbol: str) -> list[str]:
     return sorted(df.filter(pl.col("as_of_date") == latest)["symbol"].unique().to_list())
 
 
-def resolve_scope(config: Config, *, all_symbols=None) -> list[str]:
+def resolve_scope(config: Config, *, all_symbols=None, frequency: str = "1m") -> list[str]:
     """Symbols the intraday capture covers, per ``[minute_bars].scope``.
 
     ``index:<symbol>`` — that index's latest constituents (the default;
@@ -48,7 +48,6 @@ def resolve_scope(config: Config, *, all_symbols=None) -> list[str]:
     """
     scope = (config.minute_bars_scope or "").strip()
     if scope == "all":
-        # BJ has no TDX intraday route at all, so it would be all failures.
         if all_symbols is None:
             frame = load_curated_instruments(config)
             if frame is None:
@@ -58,7 +57,8 @@ def resolve_scope(config: Config, *, all_symbols=None) -> list[str]:
             symbols = all_symbols()
         from cnequity.domain.market_profile import served
 
-        return served("tdx_intraday", symbols)
+        capability = "tdx_minute_1m" if frequency == "1m" else "tdx_intraday"
+        return served(capability, symbols)
     if scope == "watchlist":
         symbols = [s.strip() for s in config.minute_bars_symbols if s.strip()]
         if not symbols:

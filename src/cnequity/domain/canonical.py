@@ -233,26 +233,17 @@ def _retain_payment_evidence(frame, dataset):
     keys = PRIMARY_KEYS.get(dataset, []) + ["cash_dividend", "bonus_ratio", "transfer_ratio"]
     if dataset != "corporate_actions" or not set(keys + evidence) <= columns:
         return frame
-    stamp = (
-        pl.when(_valid_payment())
-        .then(pl.struct(evidence))
-        .otherwise(None)
-        .forward_fill()
-        .over(keys)
-    )
+    # 用行号同时取回付款日和来源，避免 Polars 流式引擎在稀疏结构体上崩溃。
+    row_index = "__payment_row_index"
+    last_valid_row = pl.when(_valid_payment()).then(pl.col(row_index)).forward_fill().over(keys)
     own = pl.col("payment_date").is_not_null()
     return (
-        frame.with_columns(stamp.alias("__payment_evidence"))
+        frame.with_row_index(row_index)
         .with_columns(
-            [
-                pl.when(own)
-                .then(pl.col(c))
-                .otherwise(pl.col("__payment_evidence").struct.field(c))
-                .alias(c)
-                for c in evidence
-            ]
+            pl.when(own).then(pl.col(c)).otherwise(pl.col(c).gather(last_valid_row)).alias(c)
+            for c in evidence
         )
-        .drop("__payment_evidence")
+        .drop(row_index)
     )
 
 

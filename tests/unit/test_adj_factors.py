@@ -597,6 +597,39 @@ def test_compute_adj_factors_skips_cdr(adj_config, monkeypatch):
     assert set(df["symbol"].to_list()) == {"600519.SH"}
 
 
+def test_compute_adj_factors_uses_approved_cdr_source(adj_config, monkeypatch):
+    day = date(2024, 6, 28)
+    symbol = "689009.SH"
+    _write_bar(adj_config, symbol, day)
+    monkeypatch.setattr(
+        "cnequity.derive.adj_factors._overridden_symbols", lambda config: {symbol}
+    )
+    monkeypatch.setattr(
+        "cnequity.derive.adj_factors.fetch_adj_factor_series",
+        lambda *args, **kwargs: pl.DataFrame({"trade_date": [day], "factor": [1.0]}),
+    )
+    monkeypatch.setitem(adj_config.sources, "baostock", True)
+
+    def fetch_events(symbols, start, end, *, config):
+        assert symbols == [symbol]
+        assert start < day == end
+        return (
+            pl.DataFrame({"symbol": [symbol], "trade_date": [day], "factor": [1.063715]}),
+            [],
+        )
+
+    monkeypatch.setattr(
+        "cnequity.adapters.baostock.adj_factors.fetch_adjust_factor_events_baostock_many",
+        fetch_events,
+    )
+    result = compute_adj_factors(adj_config)
+    assert not result.failed
+    out = adj_config.derived_root / "adj_factors" / "trade_date=2024-06-28" / "part-0.parquet"
+    row = pl.read_parquet(out).filter(pl.col("symbol") == symbol).row(0, named=True)
+    assert row["factor"] == pytest.approx(1.063715)
+    assert row["source"] == "baostock"
+
+
 def test_compute_adj_factors_fetches_uncached_beijing_symbols(adj_config, monkeypatch):
     """Sina serves BJ factors; an absent local cache is not source coverage."""
     _write_bar(adj_config, "920001.BJ", date(2024, 6, 28))

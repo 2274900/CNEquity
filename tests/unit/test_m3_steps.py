@@ -287,7 +287,7 @@ def test_trading_status_rejects_empty_feed(cfg, monkeypatch):
         reference.step_trading_status(cfg, date(2024, 6, 28), "run-empty", {})
 
 
-def test_trading_status_rejects_partial_feed(cfg, monkeypatch):
+def test_trading_status_accepts_only_reported_suspensions_from_sparse_feed(cfg, monkeypatch):
     from cnequity.steps import reference
 
     monkeypatch.setattr(reference, "load_symbols", lambda _cfg: ["600519.SH", "000001.SZ"])
@@ -298,13 +298,14 @@ def test_trading_status_rejects_partial_feed(cfg, monkeypatch):
             {
                 "symbol": ["600519.SH"],
                 "trade_date": [date(2024, 6, 28)],
-                "is_trading": [True],
-                "status": ["normal"],
+                "is_trading": [False],
+                "status": ["suspended"],
             }
         ),
     )
-    with pytest.raises(RuntimeError, match="incomplete daily snapshot"):
-        reference.step_trading_status(cfg, date(2024, 6, 28), "run-partial", {})
+    result = reference.step_trading_status(cfg, date(2024, 6, 28), "run-partial", {})
+    assert result["coverage_status"] == "partial"
+    assert _staged_status(cfg).select("symbol", "status").rows() == [("600519.SH", "suspended")]
 
 
 def _write_status_history(cfg, rows: list[tuple[str, date, str, str]]) -> None:

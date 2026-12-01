@@ -1141,10 +1141,11 @@ def test_multiday_fallback_failure_is_gapfilled_by_symbol(tmp_path, monkeypatch)
     assert result["rows_written"] == 3
 
 
-def test_preopen_placeholder_still_rejects_clist_flat_zeros(tmp_path):
+def test_preopen_placeholder_still_rejects_clist_flat_zeros(tmp_path, monkeypatch):
     cfg = _cfg(tmp_path)
     run_id = Manifest(cfg.manifest_path).start_run("daily:core")
     tip = date(2026, 7, 24)
+    monkeypatch.setattr("cnequity.steps.bars.gapfill_chain.shanghai_today", lambda: tip)
     flat = with_provenance(
         pl.DataFrame(
             {

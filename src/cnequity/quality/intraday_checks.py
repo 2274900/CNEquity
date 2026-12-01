@@ -36,7 +36,7 @@ import polars as pl
 from cnequity.config import Config
 from cnequity.datasets.minute_bars.source import SESSIONS, bars_per_session
 from cnequity.domain.canonical import dedupe_lazy_by_primary_key
-from cnequity.domain.datasets import intraday_dataset_names, intraday_datasets
+from cnequity.domain.datasets import get_dataset, intraday_dataset_names, intraday_datasets
 from cnequity.query.parquet_scan import dataset_has_parquet, scan_parquet_root
 
 # Window scanned back from the audit date — a few sessions is enough to catch a
@@ -345,7 +345,7 @@ def missing_session_findings(
     from cnequity.query.intraday_scope import MinuteBarsScopeError, resolve_scope
 
     try:
-        symbols = resolve_scope(config)
+        symbols = resolve_scope(config, frequency=get_dataset(dataset).intraday_frequency)
     except MinuteBarsScopeError as exc:
         return [
             {
